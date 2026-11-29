@@ -1,187 +1,98 @@
-from pathlib import Path
-
-setup_bat = r'''@echo off
-setlocal EnableExtensions EnableDelayedExpansion
-title NAS Setup
-
+@echo off
+setlocal EnableExtensions
 cd /d "%~dp0"
+title Simple NAS - Setup
 
 echo ==========================================
-echo        Python NAS - Automatic Setup
+echo          Simple NAS - Setup
 echo ==========================================
 echo.
 
-REM Check app.py
 if not exist "app.py" (
-    echo ERROR: app.py was not found.
-    echo Put setup.bat in the same folder as app.py.
+    echo ERROR: app.py was not found in %CD%
+    pause
+    exit /b 1
+)
+if not exist "requirements.txt" (
+    echo ERROR: requirements.txt was not found.
     pause
     exit /b 1
 )
 
-REM ------------------------------------------------
-REM 1. Find or install Python
-REM ------------------------------------------------
-echo [1/5] Checking Python...
-
-where py >nul 2>&1
-if %errorlevel%==0 (
-    set "PY=py"
-    goto PYTHON_OK
+set "PYTHON_CMD="
+where py >nul 2>nul
+if not errorlevel 1 (
+    py -3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3,10) else 1)" >nul 2>nul
+    if not errorlevel 1 set "PYTHON_CMD=py -3"
 )
-
-where python >nul 2>&1
-if %errorlevel%==0 (
-    set "PY=python"
-    goto PYTHON_OK
+if not defined PYTHON_CMD (
+    where python >nul 2>nul
+    if not errorlevel 1 (
+        python -c "import sys; raise SystemExit(0 if sys.version_info >= (3,10) else 1)" >nul 2>nul
+        if not errorlevel 1 set "PYTHON_CMD=python"
+    )
 )
-
-echo Python is not installed.
-echo Downloading Python installer...
-
-set "PYFILE=%TEMP%\python-installer.exe"
-
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri 'https://www.python.org/ftp/python/3.13.7/python-3.13.7-amd64.exe' -OutFile '%PYFILE%'"
-
-if not exist "%PYFILE%" (
-    echo ERROR: Could not download Python.
+if not defined PYTHON_CMD (
+    echo ERROR: Python 3.10 or newer is required.
+    echo Install Python from https://www.python.org/downloads/windows/
+    echo During installation, enable the option to add Python to PATH.
     pause
     exit /b 1
 )
 
-echo Installing Python...
-"%PYFILE%" /quiet InstallAllUsers=0 PrependPath=1 Include_pip=1 Include_launcher=1
+echo [1/4] Python version:
+%PYTHON_CMD% --version
+if errorlevel 1 goto :FAIL
 
-del "%PYFILE%" >nul 2>&1
-
-REM Refresh PATH / find Python again
-where py >nul 2>&1
-if %errorlevel%==0 (
-    set "PY=py"
-    goto PYTHON_OK
-)
-
-where python >nul 2>&1
-if %errorlevel%==0 (
-    set "PY=python"
-    goto PYTHON_OK
-)
-
-echo ERROR: Python was installed but could not be found.
-echo Close this window, open a new Command Prompt, and run setup.bat again.
-pause
-exit /b 1
-
-:PYTHON_OK
-echo Python found:
-%PY% --version
 echo.
-
-REM ------------------------------------------------
-REM 2. Create virtual environment
-REM ------------------------------------------------
-echo [2/5] Creating Python virtual environment...
-
+echo [2/4] Creating virtual environment...
 if not exist ".venv\Scripts\python.exe" (
-    %PY% -m venv ".venv"
-    if errorlevel 1 (
-        echo ERROR: Could not create virtual environment.
-        pause
-        exit /b 1
+    %PYTHON_CMD% -m venv .venv
+    if errorlevel 1 goto :FAIL
+) else (
+    echo Existing virtual environment found.
+)
+
+echo.
+echo [3/4] Installing/updating Python packages...
+".venv\Scripts\python.exe" -m pip install --upgrade pip
+if errorlevel 1 goto :FAIL
+".venv\Scripts\python.exe" -m pip install -r requirements.txt
+if errorlevel 1 goto :FAIL
+
+echo.
+echo [4/4] Preparing storage and checking FFmpeg...
+if not exist "nas_storage" mkdir "nas_storage"
+where ffmpeg >nul 2>nul
+if errorlevel 1 (
+    echo FFmpeg was not found. Video trimming will be unavailable until it is installed.
+    where winget >nul 2>nul
+    if not errorlevel 1 (
+        choice /C YN /M "Install FFmpeg using winget now"
+        if errorlevel 2 goto :FFMPEG_DONE
+        winget install --id Gyan.FFmpeg.Shared --exact --source winget --accept-source-agreements --accept-package-agreements
+        if errorlevel 1 echo WARNING: FFmpeg installation did not complete. You can install it later.
+    ) else (
+        echo Install FFmpeg manually and make sure ffmpeg is available on PATH.
     )
 ) else (
-    echo Virtual environment already exists.
-)
-
-echo.
-
-REM ------------------------------------------------
-REM 3. Install Python packages
-REM ------------------------------------------------
-echo [3/5] Installing Flask and Pillow...
-
-".venv\Scripts\python.exe" -m pip install --upgrade pip
-if errorlevel 1 (
-    echo ERROR: pip update failed.
-    pause
-    exit /b 1
-)
-
-".venv\Scripts\python.exe" -m pip install Flask Pillow
-if errorlevel 1 (
-    echo ERROR: Flask/Pillow installation failed.
-    pause
-    exit /b 1
-)
-
-echo Python packages installed.
-echo.
-
-REM ------------------------------------------------
-REM 4. Install/check FFmpeg
-REM ------------------------------------------------
-echo [4/5] Checking FFmpeg...
-
-where ffmpeg >nul 2>&1
-if %errorlevel%==0 (
-    echo FFmpeg is already installed.
-    ffmpeg -version 2>nul | findstr /B /C:"ffmpeg version"
-    goto FFMPEG_DONE
-)
-
-echo FFmpeg is not installed.
-
-where winget >nul 2>&1
-if %errorlevel% neq 0 (
-    echo.
-    echo WARNING: Windows Package Manager (winget) is not available.
-    echo FFmpeg could not be installed automatically.
-    echo The NAS will work, but video trimming will not work.
-    goto FFMPEG_DONE
-)
-
-echo Installing FFmpeg with winget...
-winget install --id Gyan.FFmpeg.Shared --exact --source winget --accept-source-agreements --accept-package-agreements
-
-echo.
-echo Checking FFmpeg again...
-
-REM winget may update PATH only for future terminals
-where ffmpeg >nul 2>&1
-if %errorlevel%==0 (
-    echo FFmpeg installed successfully.
-) else (
-    echo FFmpeg was installed, but Windows has not refreshed PATH yet.
-    echo Restarting Command Prompt before using video trimming is recommended.
+    echo FFmpeg is installed.
 )
 
 :FFMPEG_DONE
 echo.
-
-REM ------------------------------------------------
-REM 5. Create storage folder
-REM ------------------------------------------------
-echo [5/5] Preparing NAS storage...
-
-if not exist "nas_storage" mkdir "nas_storage"
-
-echo.
 echo ==========================================
-echo             SETUP COMPLETE
+echo              SETUP COMPLETE
 echo ==========================================
 echo.
-echo Python environment: %CD%\.venv
-echo Flask: installed
-echo Pillow: installed
-echo FFmpeg: checked/installed when possible
-echo Storage: %CD%\nas_storage
-echo.
-echo You can now run start.bat
+echo Run start.bat to launch Simple NAS.
+echo Storage folder: %CD%\nas_storage
 echo.
 pause
 exit /b 0
-'''
 
-path = Path("/mnt/data/setup.bat")
-path.write_text(setup_bat, encoding="utf-8")
-print(str(path))
+:FAIL
+echo.
+echo ERROR: Setup failed. Check the message above and try again.
+pause
+exit /b 1
